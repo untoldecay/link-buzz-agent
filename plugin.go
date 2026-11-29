@@ -4,7 +4,10 @@ import (
 	"embed"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 
 	"github.com/untoldecay/link-buzz-agent/internal/records"
 	"github.com/untoldecay/link-buzz-agent/internal/ui"
@@ -61,17 +64,49 @@ func installPlugin() error {
 		return err
 	}
 	ui.Ok("Remote agents plugin written to " + dir)
-	return ui.ActionPause([]string{
-		"In Buzz 1.0: " + ui.Bold("Settings → Plugins → Manage plugins → Add") + ",",
-		"then " + ui.Bold("Browse") + " under Add from folder and pick:",
-		"   " + dir,
-		"(Use Browse, not drag and drop: a dropped folder is copied and never updates.)",
-		"Already added? Quit and reopen Buzz. If Settings still shows the old",
-		"version, remove the plugin there and add it again.",
+	return ui.ActionPause(addSteps(dir, revealFolder(dir)))
+}
+
+// revealFolder copies dir to the clipboard and opens its parent in Finder, as
+// the folder is hidden (~/.link-buzz-agent) and the picker hides it too. It
+// reports whether the path is on the clipboard.
+func revealFolder(dir string) bool {
+	if runtime.GOOS != "darwin" {
+		return false
+	}
+	_ = exec.Command("open", filepath.Dir(dir)).Run()
+	copy := exec.Command("pbcopy")
+	copy.Stdin = strings.NewReader(dir)
+	return copy.Run() == nil
+}
+
+// addSteps tells the owner how to add the plugin. Browse, not a drop: Buzz
+// remembers a browsed folder, so Settings can update the plugin from it; a
+// dropped folder is copied once (plugin-manager imports.rs check_saved_folder).
+func addSteps(dir string, copied bool) []string {
+	pick := []string{
+		"In the picker, press " + ui.Bold("⌘⇧G") + ", paste with " + ui.Bold("⌘V") + " and press Enter",
+		"(the folder's path is on your clipboard), then " + ui.Bold("Open") + ".",
+	}
+	if !copied {
+		pick = []string{
+			"In the picker, press " + ui.Bold("⌘⇧G") + ", type this path and press Enter, then " + ui.Bold("Open") + ":",
+			"   " + dir,
+		}
+	}
+	steps := []string{
+		"In Buzz 1.0: " + ui.Bold("Settings → Plugins → Manage plugins → Add") + ", then " + ui.Bold("Browse") + ".",
+	}
+	steps = append(steps, pick...)
+	return append(steps,
+		"Use Browse rather than dropping the folder: Buzz remembers a browsed",
+		"folder and can update the plugin from it; a dropped one is copied once.",
+		"",
+		"Already added? In Settings → Plugins, update Remote agents if it offers it.",
 		"",
 		"It runs inside Buzz with your account. It reads only the agent activity",
 		"Buzz already decrypts for you, and holds no key. Its code is in that folder.",
-	})
+	)
 }
 
 func runInstallPlugin() error {

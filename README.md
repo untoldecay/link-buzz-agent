@@ -70,6 +70,10 @@ gives Buzz a hosted agent type, *On a server* (runtime
 
 Add it in Buzz with **Settings → Plugins → Manage plugins → Add**, then
 **Browse** under *Add from folder*, and pick `~/.link-buzz-agent/remote-agents`.
+The folder is hidden: on a Mac the tool copies its path and opens its parent in
+Finder, so in the picker press ⌘⇧G, paste and press Enter. Prefer Browse to
+dropping the folder: Buzz remembers a browsed folder and can update the plugin
+from it, while a dropped folder is copied once.
 It is two files of plain JavaScript you can read there. It holds no key and
 never asks for one, so it cannot create, rename or stop an agent: do that on
 its server (`@agent /stop` stops a turn). **Delete** in Buzz only removes the
