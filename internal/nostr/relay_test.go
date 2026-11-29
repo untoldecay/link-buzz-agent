@@ -82,3 +82,47 @@ func TestAuthWithWrongRelayURLIsRefused(t *testing.T) {
 		t.Fatal("AUTH for another relay should be refused")
 	}
 }
+
+// A relay or proxy closes a websocket left idle while someone answers a
+// prompt; the next request opens a new one and signs in again.
+func TestReconnectsAfterDroppedConnection(t *testing.T) {
+	owner := key(t, strings.Repeat("1", 64))
+	relay := fakerelay.Start()
+	defer relay.Close()
+	r, err := nostr.Dial(relay.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if err := r.Auth(owner); err != nil {
+		t.Fatal(err)
+	}
+
+	relay.Drop()
+	ev := nostr.Event{CreatedAt: 100, Kind: 30177, Tags: [][]string{{"d", strings.Repeat("a", 64)}}, Content: `{"name":"A"}`}
+	if err := owner.Sign(&ev); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Publish(ev); err != nil {
+		t.Fatalf("publish after a dropped connection: %v", err)
+	}
+	if len(relay.Authed) != 2 {
+		t.Fatalf("want a second AUTH, relay saw %d", len(relay.Authed))
+	}
+
+	relay.Drop()
+	got, err := r.Query(map[string]any{"kinds": []int{30177}})
+	if err != nil || len(got) != 1 || got[0].ID != ev.ID {
+		t.Fatalf("query after a dropped connection: %v %+v", err, got)
+	}
+
+	// A refusal is the relay's answer: no new connection for it.
+	older := nostr.Event{CreatedAt: 50, Kind: 30177, Tags: [][]string{{"d", strings.Repeat("a", 64)}}, Content: `{"name":"old"}`}
+	_ = owner.Sign(&older)
+	if err := r.Publish(older); err == nil {
+		t.Fatal("an older replaceable event should be refused")
+	}
+	if len(relay.Authed) != 3 {
+		t.Fatalf("a refusal should not reconnect; relay saw %d AUTHs", len(relay.Authed))
+	}
+}

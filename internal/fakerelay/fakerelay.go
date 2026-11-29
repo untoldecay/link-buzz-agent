@@ -24,11 +24,12 @@ type Relay struct {
 	events   []nostr.Event
 	Received []nostr.Event // every EVENT accepted, in order
 	Authed   []string      // pubkeys that passed AUTH
+	conns    map[*websocket.Conn]bool
 }
 
 // Start runs a fake relay holding the given events.
 func Start(seed ...nostr.Event) *Relay {
-	r := &Relay{events: seed}
+	r := &Relay{events: seed, conns: map[*websocket.Conn]bool{}}
 	r.server = httptest.NewServer(http.HandlerFunc(r.serve))
 	r.URL = "ws" + strings.TrimPrefix(r.server.URL, "http")
 	return r
@@ -44,6 +45,16 @@ func (r *Relay) Events() []nostr.Event {
 	return append([]nostr.Event(nil), r.events...)
 }
 
+// Drop closes every open connection, as a relay or proxy does with one left
+// idle too long.
+func (r *Relay) Drop() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for conn := range r.conns {
+		_ = conn.Close()
+	}
+}
+
 var upgrader = websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 
 func (r *Relay) serve(w http.ResponseWriter, req *http.Request) {
@@ -51,7 +62,15 @@ func (r *Relay) serve(w http.ResponseWriter, req *http.Request) {
 	if err != nil {
 		return
 	}
-	defer conn.Close()
+	r.mu.Lock()
+	r.conns[conn] = true
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		delete(r.conns, conn)
+		r.mu.Unlock()
+		conn.Close()
+	}()
 	challenge := fmt.Sprintf("challenge-%p", conn)
 	_ = conn.WriteJSON([]any{"AUTH", challenge})
 	authed := ""
