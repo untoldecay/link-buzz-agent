@@ -125,3 +125,32 @@ func TestRelayURL(t *testing.T) {
 		}
 	}
 }
+
+func TestOwnerAuth(t *testing.T) {
+	owner, _ := ParseSecret(strings.Repeat("1", 64))
+	other, _ := ParseSecret(strings.Repeat("2", 64))
+	agent := strings.Repeat("a", 64)
+	tag, err := owner.AttestAgent(agent, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !OwnerAuth(agent, owner.PubKey(), tag) {
+		t.Fatal("a valid attestation was refused")
+	}
+	if OwnerAuth(strings.Repeat("b", 64), owner.PubKey(), tag) {
+		t.Fatal("an attestation of another agent was accepted")
+	}
+	if OwnerAuth(agent, other.PubKey(), tag) {
+		t.Fatal("an attestation was accepted for another owner")
+	}
+	forged, _ := other.AttestAgent(agent, "")
+	forged[1] = owner.PubKey()
+	if OwnerAuth(agent, owner.PubKey(), forged) {
+		t.Fatal("a tag signed by someone else was accepted")
+	}
+	changed := append([]string(nil), tag...)
+	changed[2] = "kind=1"
+	if OwnerAuth(agent, owner.PubKey(), changed) {
+		t.Fatal("changed conditions were accepted")
+	}
+}

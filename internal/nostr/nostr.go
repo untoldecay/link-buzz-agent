@@ -283,3 +283,46 @@ func convertBits(data []byte, from, to uint, pad bool) ([]byte, error) {
 	}
 	return out, nil
 }
+
+// NIP-OA: an owner attests an agent by signing, with BIP-340,
+// sha256("nostr:agent-auth:" + agent pubkey + ":" + conditions). The agent
+// carries the result as the tag ["auth", owner pubkey, conditions, signature].
+func ownerAuthHash(agent, conditions string) [32]byte {
+	return sha256.Sum256([]byte("nostr:agent-auth:" + agent + ":" + conditions))
+}
+
+// AttestAgent is the owner's NIP-OA tag for agent. This tool never asks
+// for one; its tests use it to build attested profiles.
+func (k Key) AttestAgent(agent, conditions string) ([]string, error) {
+	h := ownerAuthHash(agent, conditions)
+	sig, err := schnorr.Sign(k.priv, h[:])
+	if err != nil {
+		return nil, err
+	}
+	return []string{"auth", k.PubKey(), conditions, hex.EncodeToString(sig.Serialize())}, nil
+}
+
+// OwnerAuth reports whether tag is owner's valid NIP-OA attestation of agent.
+func OwnerAuth(agent, owner string, tag []string) bool {
+	if len(tag) != 4 || tag[0] != "auth" || tag[1] != owner {
+		return false
+	}
+	pk, err := hex.DecodeString(owner)
+	if err != nil {
+		return false
+	}
+	pub, err := schnorr.ParsePubKey(pk)
+	if err != nil {
+		return false
+	}
+	sb, err := hex.DecodeString(tag[3])
+	if err != nil {
+		return false
+	}
+	sig, err := schnorr.ParseSignature(sb)
+	if err != nil {
+		return false
+	}
+	h := ownerAuthHash(agent, tag[2])
+	return sig.Verify(h[:], pub)
+}

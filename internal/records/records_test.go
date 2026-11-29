@@ -206,3 +206,24 @@ func TestLocal(t *testing.T) {
 		t.Fatal("Local must follow the client-id tag Buzz 1.0 writes")
 	}
 }
+
+func TestUnlistedBuildsAFirstRecord(t *testing.T) {
+	rec, err := Unlisted(strings.Repeat("a", 64), `New "Agent"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev, err := WithRuntime(rec.Event, PluginRuntime, 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c map[string]any
+	if err := json.Unmarshal([]byte(ev.Content), &c); err != nil {
+		t.Fatal(err)
+	}
+	if c["name"] != `New "Agent"` || c["respond_to"] != "owner-only" || c["parallelism"] != float64(1) {
+		t.Fatalf("content = %s", ev.Content)
+	}
+	if ev.Tag("d") != rec.Pubkey || ev.Tag("runtime") != PluginRuntime || ev.CreatedAt != 500 || len(ev.Tags) != 2 {
+		t.Fatalf("event = %+v", ev)
+	}
+}

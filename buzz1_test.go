@@ -253,3 +253,80 @@ func TestWritePluginMatchesSource(t *testing.T) {
 		t.Fatal("the plugin runtime is not one Buzz accepts")
 	}
 }
+
+func profile(t *testing.T, agent nostr.Key, created int64, name string, tags ...[]string) nostr.Event {
+	t.Helper()
+	content, _ := json.Marshal(map[string]string{"display_name": name})
+	ev := nostr.Event{Kind: 0, CreatedAt: created, Tags: tags, Content: string(content)}
+	if err := agent.Sign(&ev); err != nil {
+		t.Fatal(err)
+	}
+	return ev
+}
+
+// An agent created on a server since Buzz 0.X has your attestation on its
+// profile but no record: --buzz1 offers it, unticked, and writes its first one.
+func TestAddAttestedAgent(t *testing.T) {
+	owner := mustKey(t, strings.Repeat("1", 64))
+	someone := mustKey(t, strings.Repeat("2", 64))
+	fresh, listed, probe, forged, stranger :=
+		mustKey(t, strings.Repeat("3", 64)), mustKey(t, strings.Repeat("4", 64)),
+		mustKey(t, strings.Repeat("5", 64)), mustKey(t, strings.Repeat("6", 64)), mustKey(t, strings.Repeat("7", 64))
+	attest := func(k nostr.Key) []string {
+		tag, err := owner.AttestAgent(k.PubKey(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tag
+	}
+	fake, _ := someone.AttestAgent(forged.PubKey(), "")
+	fake[1] = owner.PubKey() // claims you, signed by someone else
+	relay := fakerelay.Start(
+		record(t, owner, 100, listed.PubKey(), `{"name":"Listed","parallelism":1,"respond_to":"owner-only"}`, []string{"runtime", records.PluginRuntime}),
+		profile(t, fresh, 90, "Old Name", attest(fresh)),
+		profile(t, fresh, 110, "Outgrey Writer", attest(fresh)),
+		profile(t, listed, 100, "Listed", attest(listed)),
+		profile(t, probe, 100, "ZZ-TEMPLATE-PROBE", attest(probe)),
+		profile(t, forged, 100, "Forged", fake),
+		profile(t, stranger, 100, "Someone's agent"),
+	)
+	defer relay.Close()
+	r, err := nostr.Dial(relay.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if err := r.Auth(owner); err != nil {
+		t.Fatal(err)
+	}
+	all, err := fetchRecords(r, owner.PubKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlisted, err := attestedUnlisted(r, owner.PubKey(), all)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unlisted) != 1 || unlisted[0].Pubkey != fresh.PubKey() || unlisted[0].Name != "Outgrey Writer" || !unlisted[0].New {
+		t.Fatalf("unlisted = %+v, want only the fresh agent under its newest name", unlisted)
+	}
+	candidates := append(remoteRecords(all), unlisted...)
+	if ticked := preselected(candidates); ticked[fresh.PubKey()] || !ticked[listed.PubKey()] {
+		t.Fatalf("preselected = %v: a new agent starts unticked", ticked)
+	}
+	if ticked := preselected(unlisted); ticked[fresh.PubKey()] {
+		t.Fatal("a new agent starts unticked on a first run too")
+	}
+
+	if failed := relist(r, owner, unlisted, records.PluginRuntime, func() time.Time { return time.Unix(200, 0) }); len(failed) != 0 {
+		t.Fatal(failed)
+	}
+	if missing, err := missingRuntime(r, owner.PubKey(), unlisted, records.PluginRuntime); err != nil || len(missing) != 0 {
+		t.Fatalf("missingRuntime = %v, %v", missing, err)
+	}
+	for _, rec := range records.Latest(relay.Events(), owner.PubKey()) {
+		if rec.Pubkey == fresh.PubKey() && (rec.Name != "Outgrey Writer" || rec.Event.CreatedAt != 200) {
+			t.Fatalf("new record = %+v", rec)
+		}
+	}
+}

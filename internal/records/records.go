@@ -59,6 +59,20 @@ type Record struct {
 	Name    string
 	Runtime string
 	Event   nostr.Event
+	// New marks an agent you attested that has no record yet: Event is then
+	// an unsigned stand-in holding only its d tag and name.
+	New bool
+}
+
+// Unlisted stands in for the missing record of an agent you attested, so
+// WithRuntime builds its first record the way Buzz 1.0 does.
+func Unlisted(agent, name string) (Record, error) {
+	content, err := json.Marshal(map[string]string{"name": name})
+	if err != nil {
+		return Record{}, err
+	}
+	ev := nostr.Event{Kind: Kind, Tags: [][]string{{"d", agent}}, Content: string(content)}
+	return Record{Pubkey: agent, Name: name, Event: ev, New: true}, nil
 }
 
 // Latest keeps, per agent, the newest valid record signed by owner.

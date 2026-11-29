@@ -31,9 +31,14 @@ link-buzz-agent --buzz1 --relay wss://buzz.example.com
    Keychain, where Buzz keeps it. macOS asks you to allow it; click *Allow*.
    (Elsewhere, or if you decline, a hidden prompt asks for your `nsec`.) The
    key stays in memory: never printed, never saved.
-2. **Read your agent list** and show which agents 1.0 hides.
+2. **Read your agent list** and show which agents 1.0 hides. It also finds
+   agents you attested that are missing from the list: their profile carries
+   your owner attestation (NIP-OA `auth` tag, checked against your key) but
+   you have no record of them. Buzz 0.X wrote the record when you added a
+   card; nothing does that for an agent created since, so 1.0 never shows it.
 3. **Choose** the agent type the records name, then the agents (retired ones
-   and old keys unticked). The first choice is the **Remote agents plugin**,
+   and old keys unticked; agents missing from the list start unticked too,
+   tick the ones you run now). The first choice is the **Remote agents plugin**,
    below; the tool writes it to `~/.link-buzz-agent/remote-agents` and shows
    how to add it to Buzz. Any other type is a label: this Mac has no key, so
    it never runs them, and the card says "Harness unavailable" unless Buzz
@@ -41,7 +46,9 @@ link-buzz-agent --buzz1 --relay wss://buzz.example.com
    `client-id`) belong to an agent that install keeps, and are left alone.
 4. **Back up, then publish.** The current records are saved to
    `~/.link-buzz-agent/records-<time>.json` first. Each new record keeps the
-   old content byte for byte and only sets the `runtime` tag.
+   old content byte for byte and only sets the `runtime` tag. An agent added
+   to the list gets a first record like Buzz 1.0 writes (`name`,
+   `parallelism` 1, `respond_to` "owner-only"); `--forget` removes it again.
 5. **Check** on the relay, offer to remove the old keyless 0.X cards (Buzz 1.0
    reads them only to offer an "Import" that cannot work), and tell you what
    to look for in Buzz.

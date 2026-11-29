@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -57,11 +59,18 @@ func runBuzz1(opts buzz1Options) error {
 		}
 		ui.Info(fmt.Sprintf("%-24s %s…  %s", displayName(rec.Name), shortKey(rec.Pubkey), state))
 	}
-	if len(all) == 0 {
-		return fmt.Errorf("you have no agent records on %s. Nothing to do", relay.URL)
+	unlisted, err := attestedUnlisted(relay, owner, all)
+	if err != nil {
+		ui.Warn("could not look for agents missing from your list: " + err.Error())
+	}
+	for _, rec := range unlisted {
+		ui.Info(fmt.Sprintf("%-24s %s…  %s", displayName(rec.Name), shortKey(rec.Pubkey), "not on your list yet (attested by you)"))
 	}
 	remote := remoteRecords(all)
-	if len(remote) == 0 {
+	if len(remote) == 0 && len(unlisted) == 0 {
+		if len(all) == 0 {
+			return fmt.Errorf("you have no agent records on %s. Nothing to do", relay.URL)
+		}
 		ui.Ok("every agent in your list is kept by Buzz 1.0 itself. Nothing to do")
 		return nil
 	}
@@ -82,6 +91,7 @@ func runBuzz1(opts buzz1Options) error {
 			todo = append(todo, rec)
 		}
 	}
+	todo = append(todo, unlisted...)
 	if len(todo) == 0 {
 		ui.Ok("every remote agent already has the runtime " + runtimeID + ". Nothing to publish")
 		return nil
@@ -97,15 +107,25 @@ func runBuzz1(opts buzz1Options) error {
 		return err
 	}
 	var prior []nostr.Event
+	added := 0
 	for _, rec := range picks {
+		if rec.New {
+			added++ // nothing to back up: --forget removes it again
+			continue
+		}
 		prior = append(prior, rec.Event)
 	}
-	backup, err := records.SaveBackup(dir, records.Backup{Relay: relay.URL, Owner: owner, Records: prior}, time.Now())
-	if err != nil {
-		return err
+	// No backup when only new records go out: --buzz1-rollback restores the
+	// newest backup, and an empty one would hide the last real one.
+	backup := ""
+	if len(prior) > 0 {
+		backup, err = records.SaveBackup(dir, records.Backup{Relay: relay.URL, Owner: owner, Records: prior}, time.Now())
+		if err != nil {
+			return err
+		}
+		ui.Ok(fmt.Sprintf("%d current records backed up", len(prior)))
+		ui.Info(ui.Dim(backup))
 	}
-	ui.Ok(fmt.Sprintf("%d current records backed up", len(prior)))
-	ui.Info(ui.Dim(backup))
 	if err := ui.Confirm(fmt.Sprintf("Publish %s with runtime %s?", plural(len(picks), "1 record", fmt.Sprintf("%d records", len(picks))), runtimeID)); err != nil {
 		return err
 	}
@@ -135,8 +155,13 @@ func runBuzz1(opts buzz1Options) error {
 	}
 	fmt.Println()
 	fmt.Println(ui.Bold("Done."))
-	ui.Info("Undo:         link-buzz-agent --buzz1-rollback --relay " + relay.URL)
-	ui.Info("Backup kept:  " + ui.Dim(backup))
+	if backup != "" {
+		ui.Info("Undo:         link-buzz-agent --buzz1-rollback --relay " + relay.URL)
+		ui.Info("Backup kept:  " + ui.Dim(backup))
+	}
+	if added > 0 {
+		ui.Info("Added agents: link-buzz-agent --forget --pubkey <key> removes one again")
+	}
 	return nil
 }
 
@@ -217,6 +242,63 @@ func missingRuntime(relay *nostr.Relay, owner string, picks []records.Record, ru
 	return missing, nil
 }
 
+// attestedUnlisted finds the agents you attested (their profile carries your
+// valid NIP-OA "auth" tag) that your list has no record of: an agent created
+// on a server since Buzz 0.X, which wrote the record when a card was added.
+func attestedUnlisted(relay *nostr.Relay, owner string, all []records.Record) ([]records.Record, error) {
+	profiles, err := relay.Query(map[string]any{"kinds": []int{0}, "limit": 5000})
+	if err != nil {
+		return nil, err
+	}
+	return unlistedAgents(profiles, owner, all), nil
+}
+
+func unlistedAgents(profiles []nostr.Event, owner string, all []records.Record) []records.Record {
+	known := map[string]bool{}
+	for _, rec := range all {
+		known[rec.Pubkey] = true
+	}
+	newest := map[string]nostr.Event{}
+	for _, ev := range profiles {
+		if ev.Kind != 0 || known[ev.PubKey] || ev.PubKey == owner || nostr.Verify(ev) != nil {
+			continue
+		}
+		if cur, ok := newest[ev.PubKey]; !ok || ev.CreatedAt > cur.CreatedAt {
+			newest[ev.PubKey] = ev
+		}
+	}
+	var out []records.Record
+	for pubkey, ev := range newest {
+		attested := false
+		for _, tag := range ev.Tags {
+			if nostr.OwnerAuth(pubkey, owner, tag) {
+				attested = true
+			}
+		}
+		name := profileName(ev.Content)
+		if !attested || name == "" || strings.HasPrefix(name, probeName) {
+			continue
+		}
+		if rec, err := records.Unlisted(pubkey, name); err == nil {
+			out = append(out, rec)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func profileName(content string) string {
+	var p struct {
+		DisplayName string `json:"display_name"`
+		Name        string `json:"name"`
+	}
+	_ = json.Unmarshal([]byte(content), &p)
+	if p.DisplayName != "" {
+		return p.DisplayName
+	}
+	return p.Name
+}
+
 // remoteRecords are the named records of agents no Buzz 1.0 install keeps:
 // the ones this tool lists. A record 1.0 wrote itself carries a client-id,
 // and that install lists its agent; rewriting it would take it over.
@@ -241,7 +323,8 @@ func preselected(recs []records.Record) map[string]bool {
 	}
 	out := map[string]bool{}
 	for _, rec := range recs {
-		out[rec.Pubkey] = !listed || rec.Runtime != ""
+		// An agent not on your list yet may be one you retired: you pick it.
+		out[rec.Pubkey] = !rec.New && (!listed || rec.Runtime != "")
 	}
 	return out
 }
@@ -275,7 +358,10 @@ func pickRecords(candidates []records.Record) ([]records.Record, error) {
 	var options []huh.Option[string]
 	for _, rec := range candidates {
 		label := fmt.Sprintf("%-24s %s…", rec.Name, shortKey(rec.Pubkey))
-		if rec.Runtime == "" {
+		switch {
+		case rec.New:
+			label += "  " + ui.Dim("(not on your list yet)")
+		case rec.Runtime == "":
 			label += "  " + ui.Dim("(hidden now)")
 		}
 		options = append(options, huh.NewOption(label, rec.Pubkey).Selected(ticked[rec.Pubkey]))
@@ -284,6 +370,7 @@ func pickRecords(candidates []records.Record) ([]records.Record, error) {
 	err := huh.NewMultiSelect[string]().
 		Title(ui.BadgeInput + "\n\nWhich agents should Buzz 1.0 show?").
 		Description("Space toggles, Enter confirms. Untick retired agents and old keys.\n" +
+			"Tick an agent not on your list yet to add it, if it is one you run now.\n" +
 			"Leave out an agent whose key is in Buzz on another Mac: that Mac lists it itself.").
 		Options(options...).
 		Value(&chosen).
