@@ -31,8 +31,12 @@ link-buzz-agent --buzz1 --relay wss://buzz.example.com
    Keychain, where Buzz keeps it. macOS asks you to allow it; click *Allow*.
    (Elsewhere, or if you decline, a hidden prompt asks for your `nsec`.) The
    key stays in memory: never printed, never saved.
-2. **Read your agent list** and show which agents 1.0 hides. It also finds
-   agents you attested that are missing from the list: their profile carries
+2. **Read your agent list** and show it grouped: listed with the plugin,
+   listed with another type, hidden, not on your list yet, old keys skipped
+   (an agent of the same name is listed: a rotation keeps the name), and kept
+   by Buzz 1.0 on one of your computers. When every agent is already listed
+   with the plugin (a second Mac), it says so and only offers the plugin.
+   It also finds agents you attested that are missing from the list: their profile carries
    your owner attestation (NIP-OA `auth` tag, checked against your key) but
    you have no record of them. Buzz 0.X wrote the record when you added a
    card; nothing does that for an agent created since, so 1.0 never shows it.

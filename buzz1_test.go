@@ -330,3 +330,41 @@ func TestAddAttestedAgent(t *testing.T) {
 		}
 	}
 }
+
+// The second-Mac case: everything is listed with the plugin and the only
+// hidden record is the old key of an agent listed under a new one.
+func TestClassifySkipsReplacedKeys(t *testing.T) {
+	plugin := []string{"runtime", records.PluginRuntime}
+	rec := func(pk, name string, tags ...[]string) records.Record {
+		ev := nostr.Event{Kind: records.Kind, Tags: append([][]string{{"d", pk}}, tags...)}
+		r := records.Record{Pubkey: pk, Name: name, Event: ev}
+		r.Runtime = ev.Tag("runtime")
+		return r
+	}
+	all := []records.Record{
+		rec(strings.Repeat("a", 64), "VPS Operator", plugin),
+		rec(strings.Repeat("b", 64), "VPS Operator"), // the old key
+		rec(strings.Repeat("c", 64), "Canary", plugin),
+		rec(strings.Repeat("d", 64), "ClaudeMini", []string{"runtime", "buzz.claude-code/claude-code"}, []string{"client-id", "x"}),
+	}
+	newKey, _ := records.Unlisted(strings.Repeat("e", 64), "Canary") // attested, named like a listed one
+	writer, _ := records.Unlisted(strings.Repeat("f", 64), "Writer")
+	rows := classify(all, []records.Record{newKey, writer})
+	got := map[string]standing{}
+	for _, r := range rows {
+		got[r.rec.Pubkey[:1]] = r.state
+	}
+	want := map[string]standing{"a": onPlugin, "b": replaced, "c": onPlugin, "d": kept, "e": replaced, "f": missing}
+	for k, v := range want {
+		if got[k] != v {
+			t.Fatalf("%s… = %v, want %v (all: %v)", k, got[k], v, got)
+		}
+	}
+	offer := offerable(rows)
+	if len(offer) != 3 || allOn(offer, records.PluginRuntime) {
+		t.Fatalf("offerable = %d, want a, c and the new Writer", len(offer))
+	}
+	if !allOn(offerable(classify(all, nil)), records.PluginRuntime) {
+		t.Fatal("without new agents, everything offered is already on the plugin: nothing to choose")
+	}
+}

@@ -49,33 +49,32 @@ func runBuzz1(opts buzz1Options) error {
 	if err != nil {
 		return err
 	}
-	for _, rec := range all {
-		state := "listed in 1.0 (" + rec.Runtime + ")"
-		switch {
-		case rec.Local():
-			state = "kept by Buzz 1.0 on one of your computers: left alone"
-		case rec.Runtime == "":
-			state = "hidden in 1.0 (no runtime)"
-		}
-		ui.Info(fmt.Sprintf("%-24s %s…  %s", displayName(rec.Name), shortKey(rec.Pubkey), state))
-	}
 	unlisted, err := attestedUnlisted(relay, owner, all)
 	if err != nil {
 		ui.Warn("could not look for agents missing from your list: " + err.Error())
 	}
-	for _, rec := range unlisted {
-		ui.Info(fmt.Sprintf("%-24s %s…  %s", displayName(rec.Name), shortKey(rec.Pubkey), "not on your list yet (attested by you)"))
+	if len(all) == 0 && len(unlisted) == 0 {
+		return fmt.Errorf("you have no agent records on %s. Nothing to do", relay.URL)
 	}
-	remote := remoteRecords(all)
-	if len(remote) == 0 && len(unlisted) == 0 {
-		if len(all) == 0 {
-			return fmt.Errorf("you have no agent records on %s. Nothing to do", relay.URL)
-		}
-		ui.Ok("every agent in your list is kept by Buzz 1.0 itself. Nothing to do")
+	rows := classify(all, unlisted)
+	showRows(rows)
+	candidates := offerable(rows)
+	if len(candidates) == 0 {
+		ui.Ok("nothing to list: every agent is kept by Buzz 1.0 itself or skipped")
 		return nil
 	}
 
 	ui.Step(3, total, "Choose")
+	if opts.runtime == "" && allOn(candidates, records.PluginRuntime) {
+		ui.Ok(fmt.Sprintf("all %s already listed with the Remote agents plugin. Nothing to publish.",
+			plural(len(candidates), "1 agent is", fmt.Sprintf("%d agents are", len(candidates)))))
+		ui.Info("Your list is on the relay, so every Mac signed in to Buzz 1.0 as you")
+		ui.Info("shows these cards. A Mac only needs the plugin added once.")
+		if err := ui.Confirm("Write the plugin and show how to add it to Buzz on this Mac?"); err != nil {
+			return nil
+		}
+		return installPlugin()
+	}
 	runtimeID, err := pickRuntime(opts.runtime)
 	if err != nil {
 		return err
@@ -86,19 +85,22 @@ func runBuzz1(opts buzz1Options) error {
 		}
 	}
 	var todo []records.Record
-	for _, rec := range remote {
+	for _, rec := range candidates {
 		if rec.Runtime != runtimeID {
 			todo = append(todo, rec)
 		}
 	}
-	todo = append(todo, unlisted...)
 	if len(todo) == 0 {
-		ui.Ok("every remote agent already has the runtime " + runtimeID + ". Nothing to publish")
+		ui.Ok("every agent is already listed with " + runtimeID + ". Nothing to publish")
 		return nil
 	}
 	picks, err := pickRecords(todo)
 	if err != nil {
 		return err
+	}
+	if len(picks) == 0 {
+		ui.Ok("none chosen. Nothing was published")
+		return nil
 	}
 
 	ui.Step(4, total, "Back up, then publish")
@@ -299,6 +301,118 @@ func profileName(content string) string {
 	return p.Name
 }
 
+// standing is what --buzz1 makes of one agent, shown in step 2.
+type standing int
+
+const (
+	onPlugin  standing = iota // listed with the Remote agents plugin
+	otherType                 // listed with another agent type
+	hidden                    // on your list with no type: Buzz 1.0 hides it
+	missing                   // attested by you, not on your list
+	replaced                  // an older key: another agent of that name is listed
+	kept                      // Buzz 1.0 keeps it on one of your computers
+)
+
+var standingTitle = map[standing]string{
+	onPlugin:  "Listed with the Remote agents plugin",
+	otherType: "Listed with another agent type",
+	hidden:    "Hidden in Buzz 1.0 (on your list, no type)",
+	missing:   "Not on your list yet (you attested them)",
+	replaced:  "Old keys, skipped (an agent of that name is listed)",
+	kept:      "Kept by Buzz 1.0 on one of your computers, left alone",
+}
+
+type row struct {
+	rec   records.Record
+	state standing
+	note  string
+}
+
+// classify sorts your records and the attested agents missing from them.
+// A hidden or missing agent named like a listed one is an older key of it
+// (a rotation keeps the name), so it is skipped rather than offered.
+func classify(all, unlisted []records.Record) []row {
+	listedAs := map[string]string{}
+	for _, rec := range all {
+		if rec.Runtime != "" && rec.Name != "" {
+			listedAs[rec.Name] = rec.Pubkey
+		}
+	}
+	var rows []row
+	add := func(rec records.Record, state standing) {
+		r := row{rec: rec, state: state}
+		if state == hidden || state == missing {
+			if pk, ok := listedAs[rec.Name]; ok && pk != rec.Pubkey {
+				r.state, r.note = replaced, "now "+shortKey(pk)+"…"
+			}
+		}
+		rows = append(rows, r)
+	}
+	for _, rec := range all {
+		switch {
+		case rec.Local():
+			add(rec, kept)
+		case rec.Name == "":
+			continue
+		case rec.Runtime == records.PluginRuntime:
+			add(rec, onPlugin)
+		case rec.Runtime != "":
+			r := rec
+			add(r, otherType)
+			rows[len(rows)-1].note = rec.Runtime
+		default:
+			add(rec, hidden)
+		}
+	}
+	for _, rec := range unlisted {
+		add(rec, missing)
+	}
+	return rows
+}
+
+func showRows(rows []row) {
+	for st := onPlugin; st <= kept; st++ {
+		var lines []string
+		for _, r := range rows {
+			if r.state != st {
+				continue
+			}
+			line := fmt.Sprintf("  %-24s %s…", displayName(r.rec.Name), shortKey(r.rec.Pubkey))
+			if r.note != "" {
+				line += "  " + ui.Dim(r.note)
+			}
+			lines = append(lines, line)
+		}
+		if len(lines) == 0 {
+			continue
+		}
+		ui.Info(ui.Bold(standingTitle[st]))
+		for _, l := range lines {
+			ui.Info(l)
+		}
+	}
+}
+
+// offerable are the agents --buzz1 may (re)list: not kept, not replaced.
+func offerable(rows []row) []records.Record {
+	var out []records.Record
+	for _, r := range rows {
+		if r.state != kept && r.state != replaced {
+			out = append(out, r.rec)
+		}
+	}
+	return out
+}
+
+func allOn(recs []records.Record, runtimeID string) bool {
+	for _, rec := range recs {
+		if rec.Runtime != runtimeID {
+			return false
+		}
+	}
+	return true
+}
+
 // remoteRecords are the named records of agents no Buzz 1.0 install keeps:
 // the ones this tool lists. A record 1.0 wrote itself carries a client-id,
 // and that install lists its agent; rewriting it would take it over.
@@ -369,17 +483,12 @@ func pickRecords(candidates []records.Record) ([]records.Record, error) {
 	var chosen []string
 	err := huh.NewMultiSelect[string]().
 		Title(ui.BadgeInput + "\n\nWhich agents should Buzz 1.0 show?").
-		Description("Space toggles, Enter confirms. Untick retired agents and old keys.\n" +
+		Description("Space toggles, Enter confirms; nothing ticked publishes nothing.\n" +
+			"Untick retired agents and old keys.\n" +
 			"Tick an agent not on your list yet to add it, if it is one you run now.\n" +
 			"Leave out an agent whose key is in Buzz on another Mac: that Mac lists it itself.").
 		Options(options...).
 		Value(&chosen).
-		Validate(func(v []string) error {
-			if len(v) == 0 {
-				return errors.New("choose at least one, or Ctrl-C to stop")
-			}
-			return nil
-		}).
 		Run()
 	if err != nil {
 		return nil, ui.Aborted{Reason: "aborted — nothing was changed"}
