@@ -4,11 +4,6 @@ Give an externally-hosted [Buzz](https://github.com/block/buzz) agent a card
 in Desktop's Agents view and `@`-mention eligibility — **without ever copying
 its private key to your machine.**
 
-If you run an agent over ACP on a server (systemd, a VPS, wherever) instead of
-launching it from Buzz Desktop, Desktop stops treating it as managed: no card,
-and once it publishes a rich profile it drops out of `@`-autocomplete too.
-This tool fixes both by adding one *keyless* row to Desktop's local registry.
-
 ```
 curl -fsSL https://raw.githubusercontent.com/untoldecay/link-buzz-agent/main/install.sh | sh
 link-buzz-agent
@@ -20,8 +15,54 @@ checks its sha256 against the release's `checksums.txt` and puts it in
 `INSTALL_DIR` to choose). With Go installed you can instead run
 `go install github.com/untoldecay/link-buzz-agent@latest`.
 
-That's it — it's fully interactive. Answer a few prompts, follow the on-screen
-steps in Buzz Desktop, and it's done.
+## Buzz 1.0
+
+Buzz 1.0 builds its Agents page from your **agent list on the relay**: one
+record per agent (kind 30177), signed by you. It shows an agent that has no
+key on this Mac only when its record names an agent type (a `runtime` tag).
+Agents set up with Buzz 0.X are in that list without the tag, so 1.0 hides
+them, and offers them in `@`-mentions only inside channels they are already in.
+
+```
+link-buzz-agent --buzz1 --relay wss://buzz.example.com
+```
+
+1. **Connect as you.** The tool reads your own Buzz key from the macOS
+   Keychain, where Buzz keeps it. macOS asks you to allow it; click *Allow*.
+   (Elsewhere, or if you decline, a hidden prompt asks for your `nsec`.) The
+   key stays in memory: never printed, never saved.
+2. **Read your agent list** and show which agents 1.0 hides.
+3. **Choose** the agents to show (untick retired ones and old keys) and the
+   agent type the cards display. It is a label: this Mac has no key, so it
+   never runs them. Pick a type Buzz has installed, or the card says
+   "Harness unavailable".
+4. **Back up, then publish.** The current records are saved to
+   `~/.link-buzz-agent/records-<time>.json` first. Each new record keeps the
+   old content byte for byte and only adds the `runtime` tag.
+5. **Check** on the relay, offer to remove the old keyless 0.X cards (Buzz 1.0
+   reads them only to offer an "Import" that cannot work), and tell you what
+   to look for in Buzz.
+
+The agents then show as "On another device", and `@`-mentioning one in any
+channel offers to invite it.
+
+```
+link-buzz-agent --buzz1-rollback                     # put back the records the last run replaced
+link-buzz-agent --buzz1-rollback --backup <file>     # or a given backup
+link-buzz-agent --forget --pubkey <hex> --relay <url>  # remove one agent from your list
+```
+
+Leave out an agent whose key is in Buzz on another of your Macs: that Mac
+lists it itself.
+
+## Buzz 0.X
+
+If you run an agent over ACP on a server (systemd, a VPS, wherever) instead of
+launching it from Buzz Desktop, Desktop stops treating it as managed: no card,
+and once it publishes a rich profile it drops out of `@`-autocomplete too.
+The rest of this README covers how the tool fixes both for Buzz 0.X, by
+adding one *keyless* row to Desktop's local registry. It's fully interactive:
+answer a few prompts, follow the on-screen steps in Buzz Desktop, and it's done.
 
 ## Why this is safe
 
@@ -38,7 +79,7 @@ So the row this tool writes has an **empty key**, deliberately:
 - Marking the row `backend: remote` also tells Desktop this agent is
   supervised elsewhere, so it never tries to start it in the first place.
 
-Nothing here touches the relay, the agent's real key, or anything outside one
+For Buzz 0.X, nothing here touches the relay, the agent's real key, or anything outside one
 JSON file on your own machine — and every write is preceded by a timestamped
 backup you can restore with `link-buzz-agent --rollback`.
 
@@ -111,7 +152,7 @@ redoing the whole capture flow.
 ## Requirements
 
 None for the release binaries: each is a single static executable. Building
-from source needs Go 1.23+.
+from source needs Go 1.23+. `--buzz1` needs network access to your relay.
 
 ## Building from source
 

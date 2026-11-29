@@ -1,0 +1,436 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/huh"
+	"github.com/untoldecay/link-buzz-agent/internal/nostr"
+	"github.com/untoldecay/link-buzz-agent/internal/records"
+	"github.com/untoldecay/link-buzz-agent/internal/registry"
+	"github.com/untoldecay/link-buzz-agent/internal/ui"
+)
+
+// Buzz 1.0 no longer reads managed-agents.json for its Agents page. It lists
+// an agent that has no key on this Mac from the owner's kind 30177 record of
+// it on the relay, and only when that record names a runtime. Records made by
+// Buzz 0.X name none, so 1.0 hides those agents. runBuzz1 adds the runtime
+// tag to them, signed with your own key; it never touches an agent's key.
+
+type buzz1Options struct {
+	relay   string
+	runtime string
+	store   string // managed-agents.json override, for the card clean-up
+}
+
+func runBuzz1(opts buzz1Options) error {
+	const total = 5
+	ui.Heading("List your remote agents in Buzz 1.0")
+	ui.Info("Buzz 1.0 shows an agent that runs elsewhere (a server, another Mac)")
+	ui.Info("from your agent list on the relay. Agents set up with Buzz 0.X are in")
+	ui.Info("that list but miss one field, so 1.0 hides them. This adds it.")
+	ui.Info(ui.Dim("Only public records change. No agent key is read, copied or needed."))
+
+	ui.Step(1, total, "Connect as you")
+	relay, key, err := connect(opts.relay)
+	if err != nil {
+		return err
+	}
+	defer relay.Close()
+	owner := key.PubKey()
+
+	ui.Step(2, total, "Read your agent list")
+	all, err := fetchRecords(relay, owner)
+	if err != nil {
+		return err
+	}
+	var hidden []records.Record
+	for _, rec := range all {
+		state := "listed in 1.0 (" + rec.Runtime + ")"
+		if rec.Runtime == "" {
+			state = "hidden in 1.0 (no runtime)"
+			if rec.Name != "" {
+				hidden = append(hidden, rec)
+			}
+		}
+		ui.Info(fmt.Sprintf("%-24s %s…  %s", displayName(rec.Name), shortKey(rec.Pubkey), state))
+	}
+	if len(all) == 0 {
+		return fmt.Errorf("you have no agent records on %s. Nothing to do", relay.URL)
+	}
+	if len(hidden) == 0 {
+		ui.Ok("every agent in your list already shows in Buzz 1.0. Nothing to do")
+		return nil
+	}
+
+	ui.Step(3, total, "Choose")
+	picks, err := pickRecords(hidden)
+	if err != nil {
+		return err
+	}
+	runtimeID, err := pickRuntime(opts.runtime)
+	if err != nil {
+		return err
+	}
+
+	ui.Step(4, total, "Back up, then publish")
+	dir, err := records.BackupDir()
+	if err != nil {
+		return err
+	}
+	var prior []nostr.Event
+	for _, rec := range picks {
+		prior = append(prior, rec.Event)
+	}
+	backup, err := records.SaveBackup(dir, records.Backup{Relay: relay.URL, Owner: owner, Records: prior}, time.Now())
+	if err != nil {
+		return err
+	}
+	ui.Ok(fmt.Sprintf("%d current records backed up", len(prior)))
+	ui.Info(ui.Dim(backup))
+	if err := ui.Confirm(fmt.Sprintf("Publish %s with runtime %s?", plural(len(picks), "1 record", fmt.Sprintf("%d records", len(picks))), runtimeID)); err != nil {
+		return err
+	}
+	failed := relist(relay, key, picks, runtimeID, time.Now)
+	for _, rec := range picks {
+		if err, bad := failed[rec.Pubkey]; bad {
+			ui.Warn(fmt.Sprintf("%s: %v", displayName(rec.Name), err))
+		} else {
+			ui.Ok(displayName(rec.Name) + " published")
+		}
+	}
+
+	ui.Step(5, total, "Check")
+	missing, err := missingRuntime(relay, owner, picks)
+	if err != nil {
+		return err
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("the relay still shows no runtime for %s. Undo with: link-buzz-agent --buzz1-rollback", strings.Join(missing, ", "))
+	}
+	ui.Ok("the relay now lists every chosen agent with its runtime")
+
+	cleanOldCards(opts.store, picks)
+
+	if err := ui.ActionPause([]string{
+		"1. In Buzz 1.0, open " + ui.Bold("Agents") + ". Each chosen agent should show",
+		"   \"On another device\" (or \"Harness unavailable\" if this Mac lacks " + runtimeID + ").",
+		"   If not, quit Buzz and open it again.",
+		"",
+		"2. In a channel the agent is not in, type " + ui.Bold("@"+strings.ToLower(picks[0].Name)) + ".",
+		"   It should be offered; picking it invites it to the channel.",
+	}); err != nil {
+		return err
+	}
+	fmt.Println()
+	fmt.Println(ui.Bold("Done."))
+	ui.Info("Undo:         link-buzz-agent --buzz1-rollback --relay " + relay.URL)
+	ui.Info("Backup kept:  " + ui.Dim(backup))
+	return nil
+}
+
+// connect asks for the relay, gets your key and signs in to the relay.
+func connect(relayFlag string) (*nostr.Relay, nostr.Key, error) {
+	text := relayFlag
+	if text == "" {
+		var err error
+		text, err = ui.Input("Your Buzz relay (the community's address)", "e.g. wss://buzz.example.com")
+		if err != nil {
+			return nil, nostr.Key{}, err
+		}
+	}
+	url, err := nostr.RelayURL(text)
+	if err != nil {
+		return nil, nostr.Key{}, err
+	}
+	key, err := ownerKey()
+	if err != nil {
+		return nil, nostr.Key{}, err
+	}
+	ui.Ok("your key: " + shortKey(nostr.NPub(key.PubKey())) + "… (" + shortKey(key.PubKey()) + "…)")
+	relay, err := nostr.Dial(url)
+	if err != nil {
+		return nil, nostr.Key{}, err
+	}
+	if err := relay.Auth(key); err != nil {
+		relay.Close()
+		return nil, nostr.Key{}, err
+	}
+	ui.Ok("signed in to " + url)
+	return relay, key, nil
+}
+
+func fetchRecords(relay *nostr.Relay, owner string) ([]records.Record, error) {
+	events, err := relay.Query(map[string]any{"kinds": []int{records.Kind}, "authors": []string{owner}, "limit": 500})
+	if err != nil {
+		return nil, err
+	}
+	return records.Latest(events, owner), nil
+}
+
+// relist publishes each pick with the runtime tag; it returns the failures.
+func relist(relay *nostr.Relay, key nostr.Key, picks []records.Record, runtimeID string, now func() time.Time) map[string]error {
+	failed := map[string]error{}
+	for _, rec := range picks {
+		ev, err := records.WithRuntime(rec.Event, runtimeID, now().Unix())
+		if err == nil {
+			err = key.Sign(&ev)
+		}
+		if err == nil {
+			err = relay.Publish(ev)
+		}
+		if err != nil {
+			failed[rec.Pubkey] = err
+		}
+	}
+	return failed
+}
+
+func missingRuntime(relay *nostr.Relay, owner string, picks []records.Record) ([]string, error) {
+	after, err := fetchRecords(relay, owner)
+	if err != nil {
+		return nil, err
+	}
+	have := map[string]bool{}
+	for _, rec := range after {
+		if rec.Runtime != "" {
+			have[rec.Pubkey] = true
+		}
+	}
+	var missing []string
+	for _, rec := range picks {
+		if !have[rec.Pubkey] {
+			missing = append(missing, displayName(rec.Name))
+		}
+	}
+	return missing, nil
+}
+
+func pickRecords(hidden []records.Record) ([]records.Record, error) {
+	var options []huh.Option[string]
+	for _, rec := range hidden {
+		options = append(options, huh.NewOption(fmt.Sprintf("%-24s %s…", rec.Name, shortKey(rec.Pubkey)), rec.Pubkey).Selected(true))
+	}
+	var chosen []string
+	err := huh.NewMultiSelect[string]().
+		Title(ui.BadgeInput + "\n\nWhich agents should Buzz 1.0 show?").
+		Description("Space toggles, Enter confirms. Untick retired agents and old keys.\n" +
+			"Leave out an agent whose key is in Buzz on another Mac: that Mac lists it itself.").
+		Options(options...).
+		Value(&chosen).
+		Validate(func(v []string) error {
+			if len(v) == 0 {
+				return errors.New("choose at least one, or Ctrl-C to stop")
+			}
+			return nil
+		}).
+		Run()
+	if err != nil {
+		return nil, ui.Aborted{Reason: "aborted — nothing was changed"}
+	}
+	keep := map[string]bool{}
+	for _, pk := range chosen {
+		keep[pk] = true
+	}
+	var picks []records.Record
+	for _, rec := range hidden {
+		if keep[rec.Pubkey] {
+			picks = append(picks, rec)
+		}
+	}
+	return picks, nil
+}
+
+func pickRuntime(flagValue string) (string, error) {
+	if flagValue != "" {
+		if !records.ValidRuntime(flagValue) {
+			return "", fmt.Errorf("--runtime %q is not of the form plugin/type, e.g. %s", flagValue, records.Runtimes[0].ID)
+		}
+		return flagValue, nil
+	}
+	var options []huh.Option[string]
+	for _, rt := range records.Runtimes {
+		options = append(options, huh.NewOption(rt.Label+"  "+ui.Dim(rt.ID), rt.ID))
+	}
+	choice, err := ui.Select(ui.BadgeInput+"\n\nWhich agent type should the cards show?\n"+
+		ui.Dim("A label only: this Mac has no key, so it never runs them. Pick one Buzz has installed."),
+		options...)
+	return choice, err
+}
+
+// cleanOldCards offers to remove the keyless Buzz 0.X cards of the agents
+// just listed: 1.0 reads them only to offer an "Import" that cannot work.
+func cleanOldCards(storeFlag string, picks []records.Record) {
+	path, err := registry.FindStore(storeFlag)
+	if err != nil {
+		return // no 0.X registry on this Mac: nothing to clean
+	}
+	rows, err := registry.LoadStore(path)
+	if err != nil {
+		return
+	}
+	kept, stale := staleCards(rows, picks)
+	if len(stale) == 0 {
+		return
+	}
+	fmt.Println()
+	ui.Info("Buzz 0.X still has keyless cards for " + strings.Join(stale, ", ") + ".")
+	ui.Info("Buzz 1.0 reads them only to offer an \"Import\" that cannot work.")
+	if err := ui.Confirm("Remove those old cards (backup first)? Quit Buzz 0.X first if it is open"); err != nil {
+		ui.Info(ui.Dim("kept them"))
+		return
+	}
+	backup := registry.BackupPath(path, time.Now().Format("20060102T150405"))
+	if err := registry.CopyFile(path, backup); err != nil {
+		ui.Warn("no backup, so nothing removed: " + err.Error())
+		return
+	}
+	if err := registry.WriteStore(path, kept); err != nil {
+		ui.Warn("could not write " + path + ": " + err.Error())
+		return
+	}
+	ui.Ok(fmt.Sprintf("removed %d old cards; undo with: link-buzz-agent --rollback", len(stale)))
+}
+
+// staleCards splits the registry into the rows to keep and the names of the
+// keyless cards of agents now listed on the relay. Rows holding a key were
+// made by Desktop itself and are always kept.
+func staleCards(rows []registry.Row, picks []records.Record) ([]registry.Row, []string) {
+	listed := map[string]bool{}
+	for _, rec := range picks {
+		listed[rec.Pubkey] = true
+	}
+	var stale []string
+	var kept []registry.Row
+	for _, r := range rows {
+		pk, _ := r["pubkey"].(string)
+		nsec, _ := r["private_key_nsec"].(string)
+		if listed[strings.ToLower(pk)] && nsec == "" {
+			stale = append(stale, fmt.Sprint(r["name"]))
+			continue
+		}
+		kept = append(kept, r)
+	}
+	return kept, stale
+}
+
+// runBuzz1Rollback republishes the records a run backed up, as they were.
+func runBuzz1Rollback(opts buzz1Options, backupFile string) error {
+	ui.Heading("Undo a Buzz 1.0 listing")
+	dir, err := records.BackupDir()
+	if err != nil {
+		return err
+	}
+	path := backupFile
+	if path == "" {
+		list := records.Backups(dir)
+		if len(list) == 0 {
+			return fmt.Errorf("no record backups in %s", dir)
+		}
+		path = list[0]
+	}
+	b, err := records.LoadBackup(path)
+	if err != nil {
+		return err
+	}
+	ui.Info("backup: " + path)
+	for _, ev := range b.Records {
+		rec := records.Latest([]nostr.Event{ev}, b.Owner)[0]
+		ui.Info(fmt.Sprintf("%-24s %s…  runtime: %q", displayName(rec.Name), shortKey(rec.Pubkey), rec.Runtime))
+	}
+	relayFlag := opts.relay
+	if relayFlag == "" {
+		relayFlag = b.Relay
+	}
+	relay, key, err := connect(relayFlag)
+	if err != nil {
+		return err
+	}
+	defer relay.Close()
+	if key.PubKey() != b.Owner {
+		return errors.New("this backup belongs to another Buzz account; nothing was changed")
+	}
+	current, err := fetchRecords(relay, b.Owner)
+	if err != nil {
+		return err
+	}
+	now := map[string]nostr.Event{}
+	for _, rec := range current {
+		now[rec.Pubkey] = rec.Event
+	}
+	if err := ui.Confirm(fmt.Sprintf("Put back these %d records as they were?", len(b.Records))); err != nil {
+		return err
+	}
+	for _, prior := range b.Records {
+		var cur *nostr.Event
+		if ev, ok := now[prior.Tag("d")]; ok {
+			cur = &ev
+		}
+		ev := records.Restore(prior, cur, time.Now().Unix())
+		if err := key.Sign(&ev); err != nil {
+			return err
+		}
+		if err := relay.Publish(ev); err != nil {
+			ui.Warn(fmt.Sprintf("%s…: %v", shortKey(prior.Tag("d")), err))
+			continue
+		}
+		ui.Ok(shortKey(prior.Tag("d")) + "… restored")
+	}
+	return nil
+}
+
+// runForget deletes your record of one agent, e.g. a retired or rotated key,
+// so no desktop lists it any more. The agent and its key are not touched.
+func runForget(opts buzz1Options, pubkey string) error {
+	ui.Heading("Remove an agent from your Buzz agent list")
+	relay, key, err := connect(opts.relay)
+	if err != nil {
+		return err
+	}
+	defer relay.Close()
+	owner := key.PubKey()
+	all, err := fetchRecords(relay, owner)
+	if err != nil {
+		return err
+	}
+	var target *records.Record
+	for i := range all {
+		if all[i].Pubkey == pubkey {
+			target = &all[i]
+		}
+	}
+	if target == nil {
+		return fmt.Errorf("your list has no record of %s…. Nothing to remove", shortKey(pubkey))
+	}
+	dir, err := records.BackupDir()
+	if err != nil {
+		return err
+	}
+	backup, err := records.SaveBackup(dir, records.Backup{Relay: relay.URL, Owner: owner, Records: []nostr.Event{target.Event}}, time.Now())
+	if err != nil {
+		return err
+	}
+	ui.Info(ui.Dim("backed up to " + backup))
+	if err := ui.Confirm(fmt.Sprintf("Remove %s (%s…) from your agent list?", displayName(target.Name), shortKey(pubkey))); err != nil {
+		return err
+	}
+	ev := records.Forget(owner, pubkey, time.Now().Unix())
+	if err := key.Sign(&ev); err != nil {
+		return err
+	}
+	if err := relay.Publish(ev); err != nil {
+		return err
+	}
+	ui.Ok(displayName(target.Name) + " removed from your agent list")
+	ui.Info("Undo: link-buzz-agent --buzz1-rollback --backup " + backup)
+	return nil
+}
+
+func displayName(name string) string {
+	if name == "" {
+		return "(unnamed)"
+	}
+	return name
+}

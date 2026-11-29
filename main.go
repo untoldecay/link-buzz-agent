@@ -1,6 +1,8 @@
-// Command link-buzz-agent registers an externally-hosted agent in Buzz
-// Desktop's local registry, so it gets an Agents-view card and stays
-// @-mentionable, without ever copying its private key to this machine.
+// Command link-buzz-agent gives an externally-hosted agent a card in Buzz
+// Desktop and keeps it @-mentionable, without ever copying its private key
+// to this machine. For Buzz 1.0 (--buzz1) it adds the runtime field to your
+// agent records on the relay; for Buzz 0.X it adds a keyless row to the
+// local registry.
 //
 // Run with no flags for a guided, interactive session. Flags are available
 // for scripted use; --all --from <file> links a whole list of agents in one
@@ -35,6 +37,11 @@ func main() {
 		fromFlag         string
 		versionFlag      bool
 		unlinkFlag       bool
+		buzz1Flag        bool
+		buzz1RollFlag    bool
+		forgetFlag       bool
+		relayFlag        string
+		runtimeFlag      string
 	)
 
 	flag.StringVar(&storeFlag, "store", "", "path to managed-agents.json (auto-detected by default)")
@@ -50,6 +57,11 @@ func main() {
 	flag.BoolVar(&allFlag, "all", false, "link every agent in the --from list this Desktop doesn't have yet")
 	flag.StringVar(&fromFlag, "from", "", "with --all: agent list file (JSON array or \"<pubkey> <name>\" lines)")
 	flag.BoolVar(&unlinkFlag, "unlink", false, "with --pubkey: remove a linked agent's row (retired or moved agents)")
+	flag.BoolVar(&buzz1Flag, "buzz1", false, "Buzz 1.0: show your remote agents on the Agents page (publishes your agent records)")
+	flag.BoolVar(&buzz1RollFlag, "buzz1-rollback", false, "Buzz 1.0: put back the agent records a --buzz1 run replaced (newest backup, or --backup <file>)")
+	flag.BoolVar(&forgetFlag, "forget", false, "Buzz 1.0, with --pubkey: remove that agent from your agent list on the relay")
+	flag.StringVar(&relayFlag, "relay", "", "Buzz 1.0: your community relay, e.g. wss://buzz.example.com")
+	flag.StringVar(&runtimeFlag, "runtime", "", "Buzz 1.0: agent type shown on the cards (default: asks; e.g. buzz.claude-code/claude-code)")
 	flag.BoolVar(&versionFlag, "version", false, "print the version and exit")
 	flag.Parse()
 
@@ -64,6 +76,27 @@ func main() {
 		ui.Die("--from goes with --all")
 	}
 
+	buzz1 := buzz1Options{relay: relayFlag, runtime: runtimeFlag, store: storeFlag}
+	switch {
+	case buzz1Flag:
+		run(runBuzz1(buzz1))
+	case buzz1RollFlag:
+		run(runBuzz1Rollback(buzz1, backupFlag))
+	case forgetFlag:
+		pubkey := strings.ToLower(strings.TrimSpace(pubkeyFlag))
+		if err := validatePubkeyHex(pubkey); err != nil {
+			ui.Die("--forget needs --pubkey: " + err.Error())
+		}
+		run(runForget(buzz1, pubkey))
+	}
+
+	// Everything below edits Buzz 0.X's local registry.
+	if relayFlag != "" || runtimeFlag != "" {
+		ui.Die("--relay and --runtime go with --buzz1, --buzz1-rollback or --forget")
+	}
+	if fromFlag == "" && !allFlag && !statusFlag && !rollbackFlag && !repairFlag && !unlinkFlag && pubkeyFlag == "" && nameFlag == "" {
+		run(runFromMenu(storeFlag, buzz1))
+	}
 	path, err := registry.FindStore(storeFlag)
 	if err != nil {
 		ui.Die(err.Error())
@@ -120,9 +153,6 @@ func main() {
 			ui.Die("--pubkey " + err.Error())
 		}
 		run(runLink(path, []registry.RowSpec{spec}))
-
-	default:
-		run(runFromMenu(path))
 	}
 }
 
@@ -135,13 +165,15 @@ func run(err error) {
 	os.Exit(0)
 }
 
-func runFromMenu(path string) error {
+func runFromMenu(storeFlag string, buzz1 buzz1Options) error {
 	choice, err := ui.Select("What would you like to do?",
-		huh.NewOption("Link a new agent", "link"),
-		huh.NewOption("Link every agent in a list file", "all"),
-		huh.NewOption("Check what's registered", "status"),
-		huh.NewOption("Repair an already-linked agent", "repair"),
-		huh.NewOption("Rollback a previous change", "rollback"),
+		huh.NewOption("Buzz 1.0: show my remote agents on the Agents page", "buzz1"),
+		huh.NewOption("Buzz 1.0: undo that", "buzz1-rollback"),
+		huh.NewOption("Buzz 0.X: link a new agent", "link"),
+		huh.NewOption("Buzz 0.X: link every agent in a list file", "all"),
+		huh.NewOption("Buzz 0.X: check what's registered", "status"),
+		huh.NewOption("Buzz 0.X: repair an already-linked agent", "repair"),
+		huh.NewOption("Buzz 0.X: rollback a previous change", "rollback"),
 		huh.NewOption("Quit", "quit"),
 	)
 	if err != nil {
@@ -152,6 +184,16 @@ func runFromMenu(path string) error {
 	case "quit":
 		fmt.Println("Nothing changed.")
 		return nil
+	case "buzz1":
+		return runBuzz1(buzz1)
+	case "buzz1-rollback":
+		return runBuzz1Rollback(buzz1, "")
+	}
+	path, err := registry.FindStore(storeFlag)
+	if err != nil {
+		return err
+	}
+	switch choice {
 	case "link":
 		spec, err := promptLinkSpec(registry.RowSpec{RespondTo: "owner-only"})
 		if err != nil {
