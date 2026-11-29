@@ -32,25 +32,54 @@ link-buzz-agent --buzz1 --relay wss://buzz.example.com
    (Elsewhere, or if you decline, a hidden prompt asks for your `nsec`.) The
    key stays in memory: never printed, never saved.
 2. **Read your agent list** and show which agents 1.0 hides.
-3. **Choose** the agents to show (untick retired ones and old keys) and the
-   agent type the cards display. It is a label: this Mac has no key, so it
-   never runs them. Pick a type Buzz has installed, or the card says
-   "Harness unavailable".
+3. **Choose** the agent type the records name, then the agents (retired ones
+   and old keys unticked). The first choice is the **Remote agents plugin**,
+   below; the tool writes it to `~/.link-buzz-agent/remote-agents` and shows
+   how to add it to Buzz. Any other type is a label: this Mac has no key, so
+   it never runs them, and the card says "Harness unavailable" unless Buzz
+   has that type installed. Records Buzz 1.0 wrote itself (they carry a
+   `client-id`) belong to an agent that install keeps, and are left alone.
 4. **Back up, then publish.** The current records are saved to
    `~/.link-buzz-agent/records-<time>.json` first. Each new record keeps the
-   old content byte for byte and only adds the `runtime` tag.
+   old content byte for byte and only sets the `runtime` tag.
 5. **Check** on the relay, offer to remove the old keyless 0.X cards (Buzz 1.0
    reads them only to offer an "Import" that cannot work), and tell you what
    to look for in Buzz.
-
-The agents then show as "On another device", and `@`-mentioning one in any
-channel offers to invite it.
 
 ```
 link-buzz-agent --buzz1-rollback                     # put back the records the last run replaced
 link-buzz-agent --buzz1-rollback --backup <file>     # or a given backup
 link-buzz-agent --forget --pubkey <hex> --relay <url>  # remove one agent from your list
+link-buzz-agent --install-plugin                     # write the plugin again, e.g. after an update
 ```
+
+### The Remote agents plugin
+
+With a bundled type, Buzz 1.0 shows the agents as "On another device": you
+can `@`-mention them in channels, but not message them directly, and they
+have no Activity tab. The plugin in [`buzz-plugin/remote-agents`](buzz-plugin/remote-agents)
+gives Buzz a hosted agent type, *On a server* (runtime
+`linkbuzz.remote-agents/remote`). Agents listed under it:
+
+- can be messaged directly (**New message**, then their name);
+- get an **Activity** tab with their live log: request, thoughts, tool calls
+  with output, answer. It is built from the activity frames the agent sends
+  you (kind 24200, which Buzz itself decrypts), so the agent must send them:
+  buzz-acp with `BUZZ_ACP_RELAY_OBSERVER=true`, or an equivalent. Buzz keeps
+  them only while it is open, so the log starts when Buzz does.
+
+Add it in Buzz with **Settings → Plugins → Manage plugins → Add**, then
+**Browse** under *Add from folder*, and pick `~/.link-buzz-agent/remote-agents`.
+It is two files of plain JavaScript you can read there. It holds no key and
+never asks for one, so it cannot create, rename or stop an agent: do that on
+its server (`@agent /stop` stops a turn). **Delete** in Buzz only removes the
+agent from your list; it keeps running, and `--buzz1` lists it again. Their cards
+say "Runs on its server"; without the plugin (turned off, or removed) they
+say "Harness unavailable", and are offered only in channel `@`-mentions. Buzz marks its plugin API as a preview, so a Buzz update may need a
+new version of the plugin.
+
+Whatever the type, Buzz never adds anyone to an existing direct message, so
+`@`-mentioning an agent in a DM with someone else does not reach it.
 
 Leave out an agent whose key is in Buzz on another of your Macs: that Mac
 lists it itself.

@@ -1,0 +1,6 @@
+{
+  "id": "linkbuzz.remote-agents",
+  "name": "Remote agents",
+  "apiVersion": 1,
+  "description": "Lists your agents that run on a server as hosted agents, so you can message them directly, and adds an Activity tab with their live log."
+}

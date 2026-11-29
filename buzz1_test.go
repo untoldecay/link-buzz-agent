@@ -1,6 +1,9 @@
 package main
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -70,7 +73,7 @@ func TestRelistAgainstRelay(t *testing.T) {
 	if failed := relist(r, owner, picks, "buzz.claude-code/claude-code", now); len(failed) != 0 {
 		t.Fatalf("relist failed: %v", failed)
 	}
-	if missing, err := missingRuntime(r, owner.PubKey(), picks); err != nil || len(missing) != 0 {
+	if missing, err := missingRuntime(r, owner.PubKey(), picks, "buzz.claude-code/claude-code"); err != nil || len(missing) != 0 {
 		t.Fatalf("missingRuntime = %v, %v", missing, err)
 	}
 
@@ -146,5 +149,107 @@ func TestStaleCards(t *testing.T) {
 	}
 	if len(kept) != 3 {
 		t.Fatalf("kept %d rows, want 3 (a keyed row is never removed)", len(kept))
+	}
+}
+
+// A second run moves the agents listed under a bundled runtime to the
+// plugin's, and never touches a record Buzz 1.0 keeps itself (client-id).
+func TestMoveToPluginRuntime(t *testing.T) {
+	owner := mustKey(t, strings.Repeat("1", 64))
+	content := `{"name":"Research Agent","parallelism":10,"respond_to":"owner-only"}`
+	local := record(t, owner, 100, listedOne, `{"name":"Local One","parallelism":10,"respond_to":"owner-only"}`,
+		[]string{"runtime", "buzz.claude-code/claude-code"}, []string{"client-id", "c-1"})
+	relay := fakerelay.Start(
+		record(t, owner, 100, vpsAgent, content, []string{"runtime", "buzz.claude-code/claude-code"}),
+		record(t, owner, 100, oldKey, `{"name":"Old Key","parallelism":10,"respond_to":"owner-only"}`),
+		local,
+	)
+	defer relay.Close()
+	r, err := nostr.Dial(relay.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if err := r.Auth(owner); err != nil {
+		t.Fatal(err)
+	}
+	all, err := fetchRecords(r, owner.PubKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := remoteRecords(all)
+	if len(remote) != 2 {
+		t.Fatalf("remoteRecords = %d, want the two without a client-id", len(remote))
+	}
+	ticked := preselected(remote)
+	if !ticked[vpsAgent] || ticked[oldKey] {
+		t.Fatalf("preselected = %v: the listed agent ticked, the hidden old key not", ticked)
+	}
+	var picks []records.Record
+	for _, rec := range remote {
+		if ticked[rec.Pubkey] {
+			picks = append(picks, rec)
+		}
+	}
+	if failed := relist(r, owner, picks, records.PluginRuntime, func() time.Time { return time.Unix(200, 0) }); len(failed) != 0 {
+		t.Fatal(failed)
+	}
+	if missing, err := missingRuntime(r, owner.PubKey(), picks, records.PluginRuntime); err != nil || len(missing) != 0 {
+		t.Fatalf("missingRuntime = %v, %v", missing, err)
+	}
+	if missing, _ := missingRuntime(r, owner.PubKey(), picks, "buzz.claude-code/claude-code"); len(missing) != 1 {
+		t.Fatal("missingRuntime must check the runtime itself, not just that one is set")
+	}
+	for _, rec := range records.Latest(relay.Events(), owner.PubKey()) {
+		switch rec.Pubkey {
+		case vpsAgent:
+			if rec.Runtime != records.PluginRuntime || rec.Event.Content != content {
+				t.Fatalf("moved record = %+v", rec)
+			}
+		case listedOne:
+			if rec.Event.ID != local.ID {
+				t.Fatal("a record Buzz 1.0 keeps changed")
+			}
+		case oldKey:
+			if rec.Runtime != "" {
+				t.Fatal("the unticked old key changed")
+			}
+		}
+	}
+}
+
+func TestPreselectFirstRun(t *testing.T) {
+	ticked := preselected([]records.Record{{Pubkey: vpsAgent}, {Pubkey: oldKey}})
+	if !ticked[vpsAgent] || !ticked[oldKey] {
+		t.Fatal("with nothing listed yet, every agent starts ticked")
+	}
+}
+
+func TestWritePluginMatchesSource(t *testing.T) {
+	dir := t.TempDir()
+	if err := writePlugin(dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"manifest.json", "plugin.js"} {
+		got, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, _ := os.ReadFile(filepath.Join("buzz-plugin", "remote-agents", name))
+		if string(got) != string(want) {
+			t.Fatalf("%s differs from the source", name)
+		}
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 2 {
+		t.Fatalf("plugin folder holds %d files, want only manifest.json and plugin.js", len(entries))
+	}
+	var manifest struct{ ID string }
+	data, _ := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err := json.Unmarshal(data, &manifest); err != nil || manifest.ID+"/remote" != records.PluginRuntime {
+		t.Fatalf("manifest id %q does not match %s", manifest.ID, records.PluginRuntime)
+	}
+	if !records.ValidRuntime(records.PluginRuntime) {
+		t.Fatal("the plugin runtime is not one Buzz accepts")
 	}
 }

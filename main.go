@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/huh"
+	"github.com/untoldecay/link-buzz-agent/internal/records"
 	"github.com/untoldecay/link-buzz-agent/internal/registry"
 	"github.com/untoldecay/link-buzz-agent/internal/ui"
 )
@@ -42,6 +43,7 @@ func main() {
 		forgetFlag       bool
 		relayFlag        string
 		runtimeFlag      string
+		pluginFlag       bool
 	)
 
 	flag.StringVar(&storeFlag, "store", "", "path to managed-agents.json (auto-detected by default)")
@@ -61,7 +63,8 @@ func main() {
 	flag.BoolVar(&buzz1RollFlag, "buzz1-rollback", false, "Buzz 1.0: put back the agent records a --buzz1 run replaced (newest backup, or --backup <file>)")
 	flag.BoolVar(&forgetFlag, "forget", false, "Buzz 1.0, with --pubkey: remove that agent from your agent list on the relay")
 	flag.StringVar(&relayFlag, "relay", "", "Buzz 1.0: your community relay, e.g. wss://buzz.example.com")
-	flag.StringVar(&runtimeFlag, "runtime", "", "Buzz 1.0: agent type shown on the cards (default: asks; e.g. buzz.claude-code/claude-code)")
+	flag.StringVar(&runtimeFlag, "runtime", "", "Buzz 1.0: runtime the records name (default: asks; e.g. "+records.PluginRuntime+")")
+	flag.BoolVar(&pluginFlag, "install-plugin", false, "Buzz 1.0: write the Remote agents plugin (direct messages, Activity log) and show how to add it")
 	flag.BoolVar(&versionFlag, "version", false, "print the version and exit")
 	flag.Parse()
 
@@ -78,6 +81,8 @@ func main() {
 
 	buzz1 := buzz1Options{relay: relayFlag, runtime: runtimeFlag, store: storeFlag}
 	switch {
+	case pluginFlag:
+		run(runInstallPlugin())
 	case buzz1Flag:
 		run(runBuzz1(buzz1))
 	case buzz1RollFlag:
@@ -169,6 +174,7 @@ func runFromMenu(storeFlag string, buzz1 buzz1Options) error {
 	choice, err := ui.Select("What would you like to do?",
 		huh.NewOption("Buzz 1.0: show my remote agents on the Agents page", "buzz1"),
 		huh.NewOption("Buzz 1.0: undo that", "buzz1-rollback"),
+		huh.NewOption("Buzz 1.0: install or update the Remote agents plugin", "plugin"),
 		huh.NewOption("Buzz 0.X: link a new agent", "link"),
 		huh.NewOption("Buzz 0.X: link every agent in a list file", "all"),
 		huh.NewOption("Buzz 0.X: check what's registered", "status"),
@@ -188,6 +194,8 @@ func runFromMenu(storeFlag string, buzz1 buzz1Options) error {
 		return runBuzz1(buzz1)
 	case "buzz1-rollback":
 		return runBuzz1Rollback(buzz1, "")
+	case "plugin":
+		return runInstallPlugin()
 	}
 	path, err := registry.FindStore(storeFlag)
 	if err != nil {

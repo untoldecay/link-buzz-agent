@@ -16,6 +16,7 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go vet ./... && go test ./...
+      - run: node --test buzz-plugin/plugin.test.mjs
       - name: Build
         run: |
           mkdir dist

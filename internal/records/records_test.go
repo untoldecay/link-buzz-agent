@@ -198,3 +198,11 @@ func equalTags(a, b [][]string) bool {
 	}
 	return true
 }
+
+func TestLocal(t *testing.T) {
+	mine := Record{Event: nostr.Event{Tags: [][]string{{"d", "x"}, {"runtime", "buzz.pi/pi"}, {"client-id", "c"}}}}
+	remote := Record{Event: nostr.Event{Tags: [][]string{{"d", "x"}, {"runtime", "buzz.pi/pi"}}}}
+	if !mine.Local() || remote.Local() {
+		t.Fatal("Local must follow the client-id tag Buzz 1.0 writes")
+	}
+}

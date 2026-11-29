@@ -29,8 +29,9 @@ func runBuzz1(opts buzz1Options) error {
 	const total = 5
 	ui.Heading("List your remote agents in Buzz 1.0")
 	ui.Info("Buzz 1.0 shows an agent that runs elsewhere (a server, another Mac)")
-	ui.Info("from your agent list on the relay. Agents set up with Buzz 0.X are in")
-	ui.Info("that list but miss one field, so 1.0 hides them. This adds it.")
+	ui.Info("from your agent list on the relay, by the runtime each entry names.")
+	ui.Info("Agents set up with Buzz 0.X name none, so 1.0 hides them. This sets it;")
+	ui.Info("with the Remote agents plugin they also get direct messages and a live log.")
 	ui.Info(ui.Dim("Only public records change. No agent key is read, copied or needed."))
 
 	ui.Step(1, total, "Connect as you")
@@ -46,31 +47,46 @@ func runBuzz1(opts buzz1Options) error {
 	if err != nil {
 		return err
 	}
-	var hidden []records.Record
 	for _, rec := range all {
 		state := "listed in 1.0 (" + rec.Runtime + ")"
-		if rec.Runtime == "" {
+		switch {
+		case rec.Local():
+			state = "kept by Buzz 1.0 on one of your computers: left alone"
+		case rec.Runtime == "":
 			state = "hidden in 1.0 (no runtime)"
-			if rec.Name != "" {
-				hidden = append(hidden, rec)
-			}
 		}
 		ui.Info(fmt.Sprintf("%-24s %s…  %s", displayName(rec.Name), shortKey(rec.Pubkey), state))
 	}
 	if len(all) == 0 {
 		return fmt.Errorf("you have no agent records on %s. Nothing to do", relay.URL)
 	}
-	if len(hidden) == 0 {
-		ui.Ok("every agent in your list already shows in Buzz 1.0. Nothing to do")
+	remote := remoteRecords(all)
+	if len(remote) == 0 {
+		ui.Ok("every agent in your list is kept by Buzz 1.0 itself. Nothing to do")
 		return nil
 	}
 
 	ui.Step(3, total, "Choose")
-	picks, err := pickRecords(hidden)
+	runtimeID, err := pickRuntime(opts.runtime)
 	if err != nil {
 		return err
 	}
-	runtimeID, err := pickRuntime(opts.runtime)
+	if runtimeID == records.PluginRuntime {
+		if err := installPlugin(); err != nil {
+			return err
+		}
+	}
+	var todo []records.Record
+	for _, rec := range remote {
+		if rec.Runtime != runtimeID {
+			todo = append(todo, rec)
+		}
+	}
+	if len(todo) == 0 {
+		ui.Ok("every remote agent already has the runtime " + runtimeID + ". Nothing to publish")
+		return nil
+	}
+	picks, err := pickRecords(todo)
 	if err != nil {
 		return err
 	}
@@ -103,7 +119,7 @@ func runBuzz1(opts buzz1Options) error {
 	}
 
 	ui.Step(5, total, "Check")
-	missing, err := missingRuntime(relay, owner, picks)
+	missing, err := missingRuntime(relay, owner, picks, runtimeID)
 	if err != nil {
 		return err
 	}
@@ -114,14 +130,7 @@ func runBuzz1(opts buzz1Options) error {
 
 	cleanOldCards(opts.store, picks)
 
-	if err := ui.ActionPause([]string{
-		"1. In Buzz 1.0, open " + ui.Bold("Agents") + ". Each chosen agent should show",
-		"   \"On another device\" (or \"Harness unavailable\" if this Mac lacks " + runtimeID + ").",
-		"   If not, quit Buzz and open it again.",
-		"",
-		"2. In a channel the agent is not in, type " + ui.Bold("@"+strings.ToLower(picks[0].Name)) + ".",
-		"   It should be offered; picking it invites it to the channel.",
-	}); err != nil {
+	if err := ui.ActionPause(checkSteps(runtimeID, picks[0].Name)); err != nil {
 		return err
 	}
 	fmt.Println()
@@ -188,14 +197,14 @@ func relist(relay *nostr.Relay, key nostr.Key, picks []records.Record, runtimeID
 	return failed
 }
 
-func missingRuntime(relay *nostr.Relay, owner string, picks []records.Record) ([]string, error) {
+func missingRuntime(relay *nostr.Relay, owner string, picks []records.Record, runtimeID string) ([]string, error) {
 	after, err := fetchRecords(relay, owner)
 	if err != nil {
 		return nil, err
 	}
 	have := map[string]bool{}
 	for _, rec := range after {
-		if rec.Runtime != "" {
+		if rec.Runtime == runtimeID {
 			have[rec.Pubkey] = true
 		}
 	}
@@ -208,10 +217,68 @@ func missingRuntime(relay *nostr.Relay, owner string, picks []records.Record) ([
 	return missing, nil
 }
 
-func pickRecords(hidden []records.Record) ([]records.Record, error) {
+// remoteRecords are the named records of agents no Buzz 1.0 install keeps:
+// the ones this tool lists. A record 1.0 wrote itself carries a client-id,
+// and that install lists its agent; rewriting it would take it over.
+func remoteRecords(all []records.Record) []records.Record {
+	var out []records.Record
+	for _, rec := range all {
+		if !rec.Local() && rec.Name != "" {
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
+// preselected ticks the agents already listed in 1.0, the ones chosen in an
+// earlier run. On a first run (none listed yet) it ticks them all.
+func preselected(recs []records.Record) map[string]bool {
+	listed := false
+	for _, rec := range recs {
+		if rec.Runtime != "" {
+			listed = true
+		}
+	}
+	out := map[string]bool{}
+	for _, rec := range recs {
+		out[rec.Pubkey] = !listed || rec.Runtime != ""
+	}
+	return out
+}
+
+// checkSteps is what to look at in Buzz once the records are published.
+func checkSteps(runtimeID, name string) []string {
+	if runtimeID == records.PluginRuntime {
+		return []string{
+			"1. In Buzz 1.0, open " + ui.Bold("Agents") + ". Each chosen agent should say",
+			"   \"Runs on its server\". If it says \"Harness unavailable\", check the Remote",
+			"   agents plugin is on in Settings → Plugins, then quit and reopen Buzz.",
+			"",
+			"2. " + ui.Bold("New message") + ", type " + ui.Bold(name) + ": it is offered for a direct message.",
+			"",
+			"3. Open the agent's " + ui.Bold("Activity") + " tab, then mention it somewhere:",
+			"   its turn shows there live (thoughts, tools, answer).",
+		}
+	}
+	return []string{
+		"1. In Buzz 1.0, open " + ui.Bold("Agents") + ". Each chosen agent should show",
+		"   \"On another device\" (or \"Harness unavailable\" if this Mac lacks " + runtimeID + ").",
+		"   If not, quit Buzz and open it again.",
+		"",
+		"2. In a channel the agent is not in, type " + ui.Bold("@"+strings.ToLower(name)) + ".",
+		"   It should be offered; picking it invites it to the channel.",
+	}
+}
+
+func pickRecords(candidates []records.Record) ([]records.Record, error) {
+	ticked := preselected(candidates)
 	var options []huh.Option[string]
-	for _, rec := range hidden {
-		options = append(options, huh.NewOption(fmt.Sprintf("%-24s %s…", rec.Name, shortKey(rec.Pubkey)), rec.Pubkey).Selected(true))
+	for _, rec := range candidates {
+		label := fmt.Sprintf("%-24s %s…", rec.Name, shortKey(rec.Pubkey))
+		if rec.Runtime == "" {
+			label += "  " + ui.Dim("(hidden now)")
+		}
+		options = append(options, huh.NewOption(label, rec.Pubkey).Selected(ticked[rec.Pubkey]))
 	}
 	var chosen []string
 	err := huh.NewMultiSelect[string]().
@@ -235,7 +302,7 @@ func pickRecords(hidden []records.Record) ([]records.Record, error) {
 		keep[pk] = true
 	}
 	var picks []records.Record
-	for _, rec := range hidden {
+	for _, rec := range candidates {
 		if keep[rec.Pubkey] {
 			picks = append(picks, rec)
 		}

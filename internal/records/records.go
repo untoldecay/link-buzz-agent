@@ -28,11 +28,17 @@ const Kind = 30177
 // Runtime is one agent type Buzz 1.0 knows, as `pluginId/typeId`.
 type Runtime struct{ ID, Label string }
 
-// Runtimes are the bundled local agent types of Buzz 1.0. The Agents page
-// says "On another device" only for a type installed on the viewing Mac, and
-// "Harness unavailable" otherwise. The type is a label here: nothing on this
-// Mac runs the agent, because it has no key for it.
+// PluginRuntime is the hosted type of the Remote agents plugin (buzz-plugin/).
+// Buzz lists an agent of it as hosted: it can be messaged directly and has
+// an Activity tab, as long as the plugin is installed and on.
+const PluginRuntime = "linkbuzz.remote-agents/remote"
+
+// Runtimes are the types a record can name. With a bundled local type
+// (Claude Code and the rest) the Agents page says "On another device" for a
+// type installed on the viewing Mac and "Harness unavailable" otherwise; it
+// is a label there: nothing on this Mac runs the agent, which has no key here.
 var Runtimes = []Runtime{
+	{PluginRuntime, "Remote agents plugin (direct messages and Activity log)"},
 	{"buzz.claude-code/claude-code", "Claude Code"},
 	{"buzz.goose/goose", "Goose"},
 	{"buzz.codex/codex", "Codex"},
@@ -81,6 +87,11 @@ func Latest(events []nostr.Event, owner string) []Record {
 	})
 	return out
 }
+
+// Local reports whether Buzz 1.0 wrote the record for an agent whose key it
+// holds on some computer: it tags those with the client-id of that install,
+// and that install lists the agent itself.
+func (r Record) Local() bool { return r.Event.Tag("client-id") != "" }
 
 func nameOf(content string) string {
 	var c struct {
